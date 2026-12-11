@@ -18,7 +18,7 @@ jobs:
       - name: Descomprimir proyecto
         run: |
           if [ -f app/gradlew ]; then mkdir proyecto && cp -r app proyecto/
-          else unzip -q ./*.zip -d proyecto; fi
+          else unzip -q "$(ls ./*Standalone*.zip | head -n 1)" -d proyecto; fi
 
       - name: Compilar
         working-directory: proyecto/app
