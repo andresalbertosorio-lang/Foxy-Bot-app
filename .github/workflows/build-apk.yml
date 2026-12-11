@@ -1,0 +1,118 @@
+name: Compilar APK
+
+on:
+  push:
+  workflow_dispatch:
+    inputs:
+      smoke:
+        description: Probar motores en un emulador Android x86_64
+        type: boolean
+        default: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/setup-python@v5
+        with:
+          # 3.11 para Chaquopy; 3.12 (la última) para preparar los motores.
+          python-version: |
+            3.11
+            3.12
+
+      - name: Localizar y preparar proyecto (carpeta o ZIP)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p proyecto
+
+          # Caso 1: el repositorio ya contiene el proyecto descomprimido.
+          if [ -f "app/gradlew" ]; then
+            cp -a app proyecto/app
+          else
+            # Caso 2: el repositorio contiene el ZIP. No dependemos de que
+            # el archivo se llame *Standalone*. Se puede fijar el nombre con
+            # la variable PROJECT_ZIP si hay varios ZIP en el repositorio.
+            ZIP_PATH="${PROJECT_ZIP:-}"
+            if [ -n "$ZIP_PATH" ]; then
+              test -f "$ZIP_PATH" || { echo "No existe PROJECT_ZIP=$ZIP_PATH"; exit 1; }
+            else
+              ZIP_PATH="$(find . -maxdepth 2 -type f -iname 'FoxyBotGateway*.zip' -not -path './.git/*' | sort | head -n 1)"
+              if [ -z "$ZIP_PATH" ]; then
+                ZIP_PATH="$(find . -maxdepth 2 -type f -iname '*.zip' -not -path './.git/*' | sort | head -n 1)"
+              fi
+            fi
+            [ -n "$ZIP_PATH" ] || { echo "No se encontró un ZIP del proyecto. Sube FoxyBotGateway_3.1_Source.zip o el contenido del proyecto."; exit 1; }
+            echo "Usando archivo: $ZIP_PATH"
+            mkdir -p proyecto/extract
+            unzip -q "$ZIP_PATH" -d proyecto/extract
+
+            # Encuentra app/gradlew aunque el ZIP tenga una carpeta contenedora.
+            WRAPPER="$(find proyecto/extract -type f -name gradlew -print -quit)"
+            [ -n "$WRAPPER" ] || { echo "El ZIP no contiene gradlew; verifica que sea el proyecto Android."; exit 1; }
+            WRAPPER_DIR="$(dirname "$WRAPPER")"
+            if [ -f "$WRAPPER_DIR/app/build.gradle.kts" ]; then
+              # ZIP con gradlew en la raíz del proyecto y módulo app/.
+              cp -a "$WRAPPER_DIR" proyecto/app
+            elif [ -f "$WRAPPER_DIR/build.gradle.kts" ]; then
+              # ZIP cuyo gradlew está dentro de la carpeta del módulo Android.
+              cp -a "$WRAPPER_DIR" proyecto/app
+            else
+              echo "No se reconoce la estructura Android alrededor de $WRAPPER"
+              exit 1
+            fi
+          fi
+
+          test -x proyecto/app/gradlew || chmod +x proyecto/app/gradlew
+          test -f proyecto/app/settings.gradle.kts || { echo "Falta app/settings.gradle.kts"; exit 1; }
+          test -f proyecto/app/app/build.gradle.kts || { echo "Falta app/app/build.gradle.kts"; exit 1; }
+          echo "Proyecto listo en proyecto/app"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Preparar Android NDK y motores integrados
+        working-directory: proyecto/app
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;28.2.13676358'
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          python3 tools/prepare_runtimes.py
+
+      - name: Compilar
+        working-directory: proyecto/app
+        run: |
+          # Firma fija y pública: así cada versión se instala encima.
+          echo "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" | base64 -d > debug.keystore
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-configuration-cache --stacktrace
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FoxyBotGateway-3.1-apk
+          path: proyecto/app/app/build/outputs/apk/debug/*.apk
+
+      - name: Habilitar KVM
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.smoke }}
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Smoke tests Android reales (Node y Python)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.smoke }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: cd proyecto/app && ./gradlew connectedDebugAndroidTest --no-configuration-cache -Pandroid.testInstrumentationRunnerArguments.class=com.example.hosting.StandaloneSmokeTest
+          
