@@ -15,10 +15,25 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.11
+            3.12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
       - name: Descomprimir proyecto
+        run: unzip -q "$(ls ./*Standalone*.zip | head -n 1)" -d proyecto
+
+      - name: Preparar motores
+        working-directory: proyecto/app
         run: |
-          if [ -f app/gradlew ]; then mkdir proyecto && cp -r app proyecto/
-          else unzip -q "$(ls ./*Standalone*.zip | head -n 1)" -d proyecto; fi
+          sdkmanager --install 'ndk;28.2.13676358'
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+          python3 tools/prepare_runtimes.py
 
       - name: Compilar
         working-directory: proyecto/app
@@ -27,9 +42,9 @@ jobs:
             -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 \
             -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           chmod +x gradlew
-          ./gradlew assembleDebug --no-configuration-cache --stacktrace
+          ./gradlew assembleDebug --no-configuration-cache
 
       - uses: actions/upload-artifact@v4
         with:
-          name: FoxyBotGateway-apk
+          name: FoxyBotGateway-3.0-apk
           path: proyecto/app/app/build/outputs/apk/debug/*.apk
