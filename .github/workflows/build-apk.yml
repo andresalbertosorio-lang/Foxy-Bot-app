@@ -1,41 +1,78 @@
 name: Compilar APK
 
+# Workflow global: no hace falta cambiarlo cuando subes una versión nueva.
+# Usa solo el ZIP más reciente del repositorio que contenga un proyecto Android.
 on:
   push:
   workflow_dispatch:
-
-env:
-  # ZIP del proyecto. Si hay varios ZIP en el repositorio, se usa solo este.
-  PROJECT_ZIP: Foxy_Bot_App_v5.zip
 
 jobs:
   apk:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '21'
 
-      - name: Preparar proyecto (carpeta o ZIP)
+      - uses: actions/setup-python@v5
+        with:
+          python-version: |
+            3.11
+            3.12
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Preparar proyecto
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p proyecto
-          if [ -f "app/gradlew" ]; then
+          if [ -f app/gradlew ]; then
             cp -a app proyecto/app
           else
-            test -f "$PROJECT_ZIP" || { echo "No existe $PROJECT_ZIP en el repositorio"; exit 1; }
+            ZIP="$(python3 - <<'PY'
+          import subprocess, zipfile
+          files = subprocess.check_output(["git", "ls-files", "*.zip"], text=True).splitlines()
+          def fecha(f):
+              return int(subprocess.check_output(["git", "log", "-1", "--format=%ct", "--", f], text=True).strip() or 0)
+          for f in sorted(files, key=fecha, reverse=True):
+              try:
+                  if any(n.endswith("gradlew") for n in zipfile.ZipFile(f).namelist()):
+                      print(f)
+                      break
+              except Exception:
+                  pass
+          PY
+          )"
+            [ -n "$ZIP" ] || { echo "No hay ningún ZIP con un proyecto Android en el repositorio"; exit 1; }
+            echo "Usando: $ZIP"
             mkdir -p proyecto/extract
-            unzip -q "$PROJECT_ZIP" -d proyecto/extract
+            unzip -q "$ZIP" -d proyecto/extract
             WRAPPER="$(find proyecto/extract -type f -name gradlew -print -quit)"
-            [ -n "$WRAPPER" ] || { echo "El ZIP no contiene gradlew"; exit 1; }
             cp -a "$(dirname "$WRAPPER")" proyecto/app
           fi
           chmod +x proyecto/app/gradlew
           test -f proyecto/app/app/build.gradle.kts || { echo "Falta app/app/build.gradle.kts"; exit 1; }
+
+      - name: Preparar extras del proyecto (si los hay)
+        working-directory: proyecto/app
+        shell: bash
+        run: |
+          if [ -f wheels.txt ]; then
+            pip wheel --no-deps -r wheels.txt -w wheels
+          fi
+          if [ -f tools/prepare_runtimes.py ]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'ndk;28.2.13676358'
+            export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
+            python3 tools/prepare_runtimes.py
+          fi
 
       - name: Compilar
         working-directory: proyecto/app
@@ -52,6 +89,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: FoxyBot-5.0-apk
+          name: Foxy-APK-${{ github.run_number }}
           path: proyecto/app/app/build/outputs/apk/debug/*.apk
           
